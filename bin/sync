@@ -1,0 +1,137 @@
+#!/usr/bin/env php
+<?php
+declare(strict_types=1);
+
+$argvList = $argv ?? [];
+$command = $argvList[1] ?? null;
+
+function getDbConfig(): array
+{
+    return [
+        'host' => getenv('DB_HOST') ?: 'db',
+        'port' => getenv('DB_PORT') ?: '5432',
+        'user' => getenv('DB_USER') ?: 'sync',
+        'password' => getenv('DB_PASSWORD') ?: 'sync',
+        'dbname' => getenv('DB_NAME') ?: 'sync',
+    ];
+}
+
+function createPdoConnection(): PDO
+{
+    $cfg = getDbConfig();
+    $dsn = sprintf(
+        'pgsql:host=%s;port=%s;dbname=%s',
+        $cfg['host'],
+        $cfg['port'],
+        $cfg['dbname']
+    );
+
+    return new PDO($dsn, $cfg['user'], $cfg['password'], [
+        PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
+        PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
+    ]);
+}
+
+function runCreateSchema(): int
+{
+    $schemaPath = __DIR__ . '/../sql/schema.sql';
+    if (!is_readable($schemaPath)) {
+        fwrite(STDERR, "Error: schema file not found at {$schemaPath}\n");
+        return 1;
+    }
+
+    $sql = file_get_contents($schemaPath);
+    if ($sql === false || trim($sql) === '') {
+        fwrite(STDERR, "Error: schema file is empty or unreadable\n");
+        return 1;
+    }
+
+    $pdo = createPdoConnection();
+    $pdo->exec($sql);
+
+    fwrite(STDOUT, "Schema created successfully.\n");
+    return 0;
+}
+
+function parseImportArgs(array $args): array
+{
+    $options = [
+        'file' => null,
+        'dry_run' => false,
+        'format' => 'text',
+    ];
+
+    foreach ($args as $arg) {
+        if ($arg === '--dry-run') {
+            $options['dry_run'] = true;
+        } elseif (str_starts_with($arg, '--file=')) {
+            $options['file'] = substr($arg, 7);
+        } elseif (str_starts_with($arg, '--format=')) {
+            $options['format'] = substr($arg, 9);
+        }
+    }
+
+    return $options;
+}
+
+function runImport(array $args): int
+{
+    $opts = parseImportArgs($args);
+    if (!$opts['file'] || !is_readable((string) $opts['file'])) {
+        fwrite(STDERR, "Error: missing or unreadable CSV file\n");
+        return 1;
+    }
+
+    if (!in_array($opts['format'], ['json', 'text'], true)) {
+        fwrite(STDERR, "Error: invalid --format, expected json or text\n");
+        return 1;
+    }
+
+    // Streaming CSV reader scaffold (memory-safe for large files under 128M limit)
+    $handle = fopen((string) $opts['file'], 'rb');
+    if ($handle === false) {
+        fwrite(STDERR, "Error: unable to open CSV file\n");
+        return 1;
+    }
+
+    $header = fgetcsv($handle);
+    $rowCount = 0;
+    while (($row = fgetcsv($handle)) !== false) {
+        $rowCount++;
+    }
+    fclose($handle);
+
+    if ($opts['format'] === 'json') {
+        echo json_encode([
+            'rows' => [],
+            'summary' => [
+                'header_found' => $header !== false,
+                'data_rows_read' => $rowCount,
+                'dry_run' => $opts['dry_run'],
+            ],
+        ], JSON_THROW_ON_ERROR) . "\n";
+    } else {
+        fwrite(STDOUT, sprintf(
+            "Parsed %d data rows (dry-run: %s)\n",
+            $rowCount,
+            $opts['dry_run'] ? 'yes' : 'no'
+        ));
+    }
+
+    return 0;
+}
+
+try {
+    $exitCode = match ($command) {
+        'create-schema' => runCreateSchema(),
+        'import' => runImport(array_slice($argvList, 2)),
+        default => (function (): int {
+            fwrite(STDERR, "Usage:\n  php bin/sync create-schema\n  php bin/sync import --file <csv> [--dry-run] [--format=json|text]\n");
+            return 1;
+        })(),
+    };
+    exit($exitCode);
+} catch (Throwable $e) {
+    fwrite(STDERR, "Error: " . $e->getMessage() . "\n");
+    exit(1);
+}

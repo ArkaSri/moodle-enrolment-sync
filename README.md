@@ -21,3 +21,23 @@ Start PostgreSQL 16, PHP 8.4 CLI/API, and Node 22 Web services:
 
 ```bash
 docker compose up -d
+## Running the CLI
+Create the database schema:
+
+`php bin/sync create-schema`
+
+Run a dry-run preview (does not modify the database):
+
+`php bin/sync import --file samples/sample_enrolments.csv --dry-run --format=json`
+
+Run the full import:
+
+`php bin/sync import --file samples/sample_enrolments.csv --format=text`
+
+## Running the Web UI
+Start the frontend development server inside `web/` (React + TypeScript with Vite), then open the local app URL in your browser to upload a CSV, inspect the preview and filters, apply the import, view results, and download `rejects.csv`.
+
+## Running Tests
+Run the automated test suite in `test/` (adjust the filename if needed to match the test file inside `test/`):
+
+`php test/ImportCoreTest.php`
